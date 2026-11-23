@@ -30,6 +30,13 @@ const GITIGNORE: &str = "*.tmp\n.DS_Store\n";
 
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static QUITTING: AtomicBool = AtomicBool::new(false);
+/// One Git snapshot at a time, so the one at launch and the page's own never
+/// trip over each other.
+static GIT: Mutex<()> = Mutex::new(());
+/// True while the launch snapshot is still running, e.g. waiting for iCloud.
+static PREPARING: AtomicBool = AtomicBool::new(false);
+static PREPARE_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
 
 struct AppState {
     root: Mutex<Option<PathBuf>>,
@@ -141,6 +148,7 @@ fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
 /// Stage everything (including deletions) and commit if anything changed.
 /// Returns whether a commit was made.
 fn commit_all(root: &Path, message: &str) -> Result<bool, String> {
+    let _git = GIT.lock().unwrap_or_else(|e| e.into_inner());
     let repo = Repository::open(root).map_err(err)?;
     let mut index = repo.index().map_err(err)?;
     index
@@ -201,6 +209,12 @@ fn prepare_journal(root: &Path) -> Result<(), String> {
 }
 
 // ---------- commands ----------
+/// Whether the launch snapshot is still running, and its error if it failed.
+#[tauri::command]
+fn journal_status() -> (bool, Option<String>) {
+    (PREPARING.load(Ordering::SeqCst), PREPARE_ERROR.lock().unwrap().clone())
+}
+
 
 #[tauri::command]
 fn get_journal(state: State<'_, AppState>) -> Option<String> {
@@ -226,7 +240,7 @@ async fn choose_folder(app: AppHandle, title: Option<String>) -> Result<Option<S
 }
 
 #[tauri::command]
-fn set_journal(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<String, String> {
+async fn set_journal(app: AppHandle, state: State<'_, AppState>, path: String) -> Result<String, String> {
     let root = PathBuf::from(path);
     prepare_journal(&root)?;
     let mut config = load_config(&app);
@@ -357,13 +371,22 @@ fn set_accent(app: AppHandle, accent: String) -> Result<(), String> {
 
 // ---------- moving the diary ----------
 
-/// Folders that sync to someone else's servers.
+/// Folders that sync to someone else's servers. With "Desktop & Documents
+/// Folders" turned on in iCloud, ~/Documents and ~/Desktop sync too, though
+/// their paths don't say so; iCloud Drive then holds folders of those names.
 fn is_cloud_folder(path: &Path) -> bool {
     let p = path.to_string_lossy();
-    ["/Library/Mobile Documents/", "/Library/CloudStorage/", "/Dropbox/", "/Google Drive/", "/OneDrive"]
+    let named = ["/Library/Mobile Documents/", "/Library/CloudStorage/", "/Dropbox/", "/Google Drive/", "/OneDrive"]
         .iter()
-        .any(|needle| p.contains(needle))
+        .any(|needle| p.contains(needle));
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    let icloud = home.join("Library/Mobile Documents/com~apple~CloudDocs");
+    let synced = ["Documents", "Desktop"]
+        .iter()
+        .any(|name| path.starts_with(home.join(name)) && icloud.join(name).is_dir());
+    named || synced
 }
+
 
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     for entry in walkdir::WalkDir::new(from) {
@@ -483,7 +506,7 @@ fn month_entries(state: State<'_, AppState>, year: i32, month: u32) -> Result<Ve
 }
 
 #[tauri::command]
-fn read_entry(state: State<'_, AppState>, date: String) -> Result<Option<String>, String> {
+async fn read_entry(state: State<'_, AppState>, date: String) -> Result<Option<String>, String> {
     let path = entry_path(&journal_root(&state)?, parse_date(&date)?);
     if !path.exists() {
         return Ok(None);
@@ -513,7 +536,7 @@ fn list_templates(state: State<'_, AppState>) -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
-fn read_template(state: State<'_, AppState>, name: String) -> Result<String, String> {
+async fn read_template(state: State<'_, AppState>, name: String) -> Result<String, String> {
     fs::read_to_string(template_path(&journal_root(&state)?, &name)?).map_err(err)
 }
 
@@ -597,7 +620,12 @@ fn store_attachment_bytes(root: &Path, d: NaiveDate, raw: &str, bytes: &[u8]) ->
 }
 
 #[tauri::command]
-fn commit(state: State<'_, AppState>, message: String) -> Result<bool, String> {
+async fn commit(state: State<'_, AppState>, message: String) -> Result<bool, String> {
+    // While the launch snapshot is still waiting for files, the next
+    // snapshot picks this up instead.
+    if PREPARING.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
     commit_all(&journal_root(&state)?, &message)
 }
 
@@ -732,8 +760,12 @@ fn finish(app: &AppHandle) {
     if QUITTING.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(root) = app.state::<AppState>().root.lock().unwrap().clone() {
-        let _ = commit_all(&root, &stamp());
+    // If the launch snapshot is still stuck, quit anyway; the next launch
+    // commits whatever changed.
+    if !PREPARING.load(Ordering::SeqCst) {
+        if let Some(root) = app.state::<AppState>().root.lock().unwrap().clone() {
+            let _ = commit_all(&root, &stamp());
+        }
     }
     app.exit(0);
 }
@@ -764,9 +796,18 @@ fn main() {
                 });
             }
             if let Some(root) = config.journal {
-                if root.is_dir() && prepare_journal(&root).is_ok() {
+                if root.is_dir() {
                     allow_pictures(app.handle(), &root);
-                    *app.state::<AppState>().root.lock().unwrap() = Some(root);
+                    *app.state::<AppState>().root.lock().unwrap() = Some(root.clone());
+                    // The launch snapshot reads every file. In a folder synced
+                    // by iCloud a file may still be in the cloud, so it runs in
+                    // the background and the window opens straight away.
+                    PREPARING.store(true, Ordering::SeqCst);
+                    std::thread::spawn(move || {
+                        let result = prepare_journal(&root);
+                        *PREPARE_ERROR.lock().unwrap() = result.err();
+                        PREPARING.store(false, Ordering::SeqCst);
+                    });
                 }
             }
             Ok(())
@@ -784,6 +825,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_journal,
+            journal_status,
             choose_folder,
             set_journal,
             get_settings,

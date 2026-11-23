@@ -93,6 +93,8 @@ App settings are in `~/Library/Application Support/com.pete.diary/`.
 | Undo broken | Huge undo steps, and ⌘Z firing twice | Word-sized steps; repeats within 80ms ignored |
 | No spelling squiggles | Redrawing lines wiped native marks | macOS spell checker via Rust, drawn with Highlight API |
 | Pictures from Photos/iPhone ignored | They arrive as data, not files; Tauri's native drop only gave file paths | `dragDropEnabled: false`, HTML drop/paste, bytes sent to `save_attachment_bytes` |
+| App wouldn't open | Diary in ~/Documents, which iCloud syncs; the launch snapshot waited forever on an entry still in the cloud | Snapshot runs in the background; a waiting box appears after 3 s; the cloud check now spots synced Documents/Desktop |
+
 
 ## Known soft spots
 

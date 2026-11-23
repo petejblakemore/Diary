@@ -577,3 +577,8 @@ button.secondary:disabled { opacity: 0.5; cursor: default; }
   .swatch[data-accent="slate"] { background: #aab6c4; }
   .swatch[data-accent="red"]   { background: #e39a90; }
 }
+/* ---------- waiting for files ---------- */
+
+.waiting-card { width: min(380px, calc(100vw - 48px)); line-height: 1.5; }
+.waiting-card p { margin: 0 0 12px; color: var(--muted); }
+.waiting-card .actions { display: flex; justify-content: flex-end; }

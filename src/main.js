@@ -89,7 +89,7 @@ async function dayExtras(date, template) {
 
 async function loadTemplate(name) {
   try {
-    return await invoke('read_template', { name });
+  return await whileWaiting(invoke('read_template', { name }));
   } catch {
     return DEFAULTS[name] ?? DEFAULTS.day;
   }
@@ -181,7 +181,7 @@ async function openEntry(date, { template = 'day', append = false } = {}) {
   const day = parseIso(date);
   let existing;
   try {
-    existing = await invoke('read_entry', { date });
+existing = await whileWaiting(invoke('read_entry', { date }));
   } catch (e) {
     setStatus(String(e));
     return;
@@ -757,7 +757,7 @@ async function chooseFolder() {
   if (!path) return;
   try {
     if (journal) await commitNow();
-    journal = await invoke('set_journal', { path });
+    journal = await whileWaiting(invoke('set_journal', { path }));
     start();
   } catch (e) {
     $('welcome-error').textContent = String(e);
@@ -888,7 +888,7 @@ async function moveFolder(allowCloud = false, chosen = null) {
   moveStatus('Copying and checking your diary…');
   try {
     clearTimeout(commitTimer);
-    journal = await invoke('move_journal', { destination, allowCloud });
+    journal = await whileWaiting(invoke('move_journal', { destination, allowCloud }));
     $('journal-path').textContent = tilde(journal);
     showSettingsState();
     moveStatus(`Moved to ${tilde(journal)}. The old folder is still in its original place; delete it once you're happy everything is here.`, {
@@ -994,7 +994,63 @@ function start() {
   renderCalendar();
   goToday();
   loadTags();
+  watchLaunchSnapshot();
 }
+// ---------- waiting for files ----------
+
+// In a folder synced by iCloud an entry may still be in the cloud, and
+// reading it waits until it arrives. If anything takes more than a few
+// seconds, say so rather than look frozen.
+const WAIT_DELAY = 3000;
+let waiting = 0;
+let waitDismissed = false;
+
+function showWaiting() {
+  if (!waitDismissed) $('waiting').hidden = false;
+}
+
+async function whileWaiting(promise) {
+  waiting++;
+  const timer = setTimeout(showWaiting, WAIT_DELAY);
+  try {
+    return await promise;
+  } finally {
+    clearTimeout(timer);
+    if (--waiting === 0) {
+      $('waiting').hidden = true;
+      waitDismissed = false;
+    }
+  }
+}
+
+// The Git snapshot at launch runs in the background; watch it until it ends.
+async function watchLaunchSnapshot() {
+  await whileWaiting(new Promise((resolve) => {
+    const check = async () => {
+      const [preparing, error] = await invoke('journal_status').catch(() => [false, null]);
+      if (preparing) return setTimeout(check, 1000);
+      if (error) setStatus(`Backup failed: ${error}`);
+      resolve();
+    };
+    check();
+  }));
+  renderTemplates();
+}
+
+function dismissWaiting() {
+  waitDismissed = true;
+  $('waiting').hidden = true;
+  Editor.focus();
+}
+
+$('waiting-dismiss').addEventListener('click', dismissWaiting);
+$('waiting').addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    e.stopPropagation();
+    dismissWaiting();
+  }
+});
+
 
 // ---------- wiring ----------
 

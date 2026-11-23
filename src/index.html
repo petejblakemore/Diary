@@ -162,7 +162,15 @@
       </div>
     </div>
   </div>
-
+<div id="waiting" class="overlay" hidden>
+  <div class="picker-card waiting-card" role="alertdialog" aria-labelledby="waiting-title">
+    <h2 id="waiting-title">Waiting for your diary files…</h2>
+    <p>Some entries are still downloading from iCloud. Diary will carry on by itself as soon as they arrive.</p>
+    <div class="actions">
+      <button id="waiting-dismiss" class="primary">Keep Writing</button>
+    </div>
+  </div>
+</div>
   <script src="editor.js"></script>
   <script src="main.js"></script>
 </body>
