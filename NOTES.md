@@ -135,3 +135,4 @@ App settings are in `~/Library/Application Support/com.pete.diary/`.
 3. Tell Pete exactly which files changed and where each one goes.
 4. Remind them to commit the working code before a big change:
    `git add . && git commit -m "…"` in `/Users/pete/Projects/Diary`.
+Built with: rustc 1.99.1 (58cf8f9c3 2026-10-13), tauri-cli 2.12.4

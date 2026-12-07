@@ -11,6 +11,14 @@ cargo tauri icon app-icon.svg
 cargo tauri build
 ```
 
+## New build command
+cargo tauri build --bundles app
+killall diary 2>/dev/null
+rm -rf /Applications/Diary.app
+cp -R /Users/pete/Projects/Diary/src-tauri/target/release/bundle/macos/Diary.app /Applications/
+
+
+
 Then drag `src-tauri/target/release/bundle/macos/Diary.app` into
 `/Applications`. Requires Apple's build tools (`xcode-select --install`),
 Rust (rustup.rs) and the Tauri CLI (`cargo install tauri-cli --version "^2" --locked`).
